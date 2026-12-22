@@ -1,0 +1,14 @@
+4.19: reach selinux_state through kallsyms instead of the symbol
+--- a/selinux/selinux.c
++++ b/selinux/selinux.c
+@@ -6,6 +6,10 @@
+ #include "klog.h" // IWYU pragma: keep
+ #include "ksu.h"
+ 
++/* 4.19: selinux_state is not exported; compat/shims419.c resolves the address
++ * through kallsyms.  Use the accessor instead of the symbol itself. */
++#define selinux_state (*ksu_selinux_state_get())
++
+ /*
+  * Cached SID values for frequently checked contexts.
+  * These are resolved once at init and used for fast u32 comparison

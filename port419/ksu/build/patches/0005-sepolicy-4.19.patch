@@ -1,0 +1,242 @@
+4.19: avtab flex_array buckets, policydb type tables and filename transitions
+--- a/selinux/sepolicy.c
++++ b/selinux/sepolicy.c
+@@ -154,9 +154,11 @@
+ {
+     int i;
+     int ret;
++#if LINUX_VERSION_CODE >= KERNEL_VERSION(5, 0, 0)
+     // https://github.com/torvalds/linux/blob/v6.1/security/selinux/ss/avtab.c#L619
+     int shrink_size = sizeof(node->key.source_type) + sizeof(node->key.target_type) + sizeof(node->key.target_class) +
+                       sizeof(node->key.specified);
++#endif
+     struct avtab removed = {};
+     struct avtab_node *n;
+     struct avtab_node *prev;
+@@ -167,18 +169,28 @@
+ 
+     for (i = 0; i < db->te_avtab.nslot; i++) {
+         prev = NULL;
++#if LINUX_VERSION_CODE >= KERNEL_VERSION(5, 0, 0)
+         for (n = db->te_avtab.htable[i]; n; prev = n, n = n->next) {
++#else
++        /* 4.19 keeps the avtab buckets in a flex_array */
++        for (n = flex_array_get_ptr(db->te_avtab.htable, i); n; prev = n, n = n->next) {
++#endif
+             if (n != node)
+                 continue;
+ 
+             if (prev)
+                 prev->next = n->next;
+             else
++#if LINUX_VERSION_CODE >= KERNEL_VERSION(5, 0, 0)
+                 db->te_avtab.htable[i] = n->next;
++#else
++                flex_array_put_ptr(db->te_avtab.htable, i, n->next, GFP_KERNEL);
++#endif
+ 
+             if (db->te_avtab.nel > 0)
+                 db->te_avtab.nel--;
+ 
++#if LINUX_VERSION_CODE >= KERNEL_VERSION(5, 0, 0)
+             if (n->key.specified & AVTAB_XPERMS)
+                 // specified and driver are u8, perms.p holds 8 u32s
+                 shrink_size += sizeof(n->datum.u.xperms->specified) + sizeof(n->datum.u.xperms->driver) +
+@@ -188,10 +200,17 @@
+                 shrink_size += sizeof(n->datum.u.data);
+             n->next = NULL;
+             removed.htable[0] = n;
++#else
++            n->next = NULL;
++            flex_array_put_ptr(removed.htable, 0, n, GFP_KERNEL);
++#endif
+             removed.nel = 1;
++            /* avtab_destroy() frees through avtab.c's own slab caches */
+             avtab_destroy(&removed);
++#if LINUX_VERSION_CODE >= KERNEL_VERSION(5, 0, 0)
+             if (db->len >= shrink_size)
+                 db->len -= shrink_size;
++#endif
+             return true;
+         }
+     }
+@@ -542,6 +561,81 @@
+ };
+ #endif
+ 
++#if LINUX_VERSION_CODE < KERNEL_VERSION(5, 9, 0)
++/*
++ * 4.19: filename transitions are a plain hashtab keyed by
++ * struct filename_trans (stype/ttype/tclass/name) with one
++ * struct filename_trans_datum per key; hashtab_insert() has no key-params
++ * argument and policydb has no compat_filename_trans_count.
++ */
++static bool add_filename_trans(struct policydb *db, const char *s, const char *t, const char *c, const char *d,
++                               const char *o)
++{
++    struct type_datum *src, *tgt, *def;
++    struct class_datum *cls;
++    struct filename_trans key;
++    struct filename_trans *new_key;
++    struct filename_trans_datum *trans;
++    int rc;
++
++    src = symtab_search(&db->p_types, s);
++    if (src == NULL) {
++        pr_warn("source type %s does not exist\n", s);
++        return false;
++    }
++    tgt = symtab_search(&db->p_types, t);
++    if (tgt == NULL) {
++        pr_warn("target type %s does not exist\n", t);
++        return false;
++    }
++    cls = symtab_search(&db->p_classes, c);
++    if (cls == NULL) {
++        pr_warn("class %s does not exist\n", c);
++        return false;
++    }
++    def = symtab_search(&db->p_types, d);
++    if (def == NULL) {
++        pr_warn("default type %s does not exist\n", d);
++        return false;
++    }
++
++    key.stype = src->value;
++    key.ttype = tgt->value;
++    key.tclass = cls->value;
++    key.name = (char *)o;
++
++    trans = hashtab_search(db->filename_trans, &key);
++    if (trans) {
++        trans->otype = def->value;
++        return true;
++    }
++
++    new_key = kzalloc(sizeof(*new_key), GFP_KERNEL);
++    trans = kzalloc(sizeof(*trans), GFP_KERNEL);
++    if (!new_key || !trans)
++        goto free_both;
++
++    *new_key = key;
++    new_key->name = kstrdup(o, GFP_KERNEL);
++    if (!new_key->name)
++        goto free_both;
++
++    trans->otype = def->value;
++    rc = hashtab_insert(db->filename_trans, new_key, trans);
++    if (rc) {
++        pr_err("add_filename_trans: hashtab_insert failed: %d\n", rc);
++        kfree(new_key->name);
++        goto free_both;
++    }
++    return true;
++
++free_both:
++    kfree(new_key);
++    kfree(trans);
++    return false;
++}
++
++#else
+ static bool add_filename_trans(struct policydb *db, const char *s, const char *t, const char *c, const char *d,
+                                const char *o)
+ {
+@@ -629,6 +723,7 @@
+ out:
+     return false;
+ }
++#endif
+ 
+ static bool add_genfscon(struct policydb *db, const char *fs_name, const char *path, const char *context)
+ {
+@@ -690,6 +785,7 @@
+         return false;
+     }
+ 
++#if LINUX_VERSION_CODE >= KERNEL_VERSION(5, 0, 0)
+     struct ebitmap *new_type_attr_map_array =
+         ksu_kvrealloc(db->type_attr_map_array, value * sizeof(struct ebitmap), (value - 1) * sizeof(struct ebitmap));
+ 
+@@ -722,6 +818,54 @@
+ 
+     db->sym_val_to_name[SYM_TYPES] = new_val_to_name_types;
+     db->sym_val_to_name[SYM_TYPES][value - 1] = key;
++#else
++    /*
++     * 4.19 keeps these three tables in flex_arrays, which cannot grow:
++     * allocate new ones, copy the old entries, then swap.  Same shape as
++     * policydb.c's own policy-load path.
++     */
++    struct flex_array *new_val_to_struct = flex_array_alloc(sizeof(struct type_datum *), value, GFP_KERNEL | __GFP_ZERO);
++    struct flex_array *new_attr_map = flex_array_alloc(sizeof(struct ebitmap), value, GFP_KERNEL | __GFP_ZERO);
++    struct flex_array *new_val_to_name = flex_array_alloc(sizeof(char *), value, GFP_KERNEL | __GFP_ZERO);
++
++    if (!new_val_to_struct || !new_attr_map || !new_val_to_name ||
++        flex_array_prealloc(new_val_to_struct, 0, value, GFP_KERNEL | __GFP_ZERO) ||
++        flex_array_prealloc(new_attr_map, 0, value, GFP_KERNEL | __GFP_ZERO) ||
++        flex_array_prealloc(new_val_to_name, 0, value, GFP_KERNEL | __GFP_ZERO)) {
++        if (new_val_to_struct)
++            flex_array_free(new_val_to_struct);
++        if (new_attr_map)
++            flex_array_free(new_attr_map);
++        if (new_val_to_name)
++            flex_array_free(new_val_to_name);
++        pr_err("add_type: alloc policydb tables failed\n");
++        return false;
++    }
++
++    for (int i = 0; i < value - 1; i++) {
++        /* flex_array_put_ptr() takes the address of its argument */
++        struct type_datum *td = flex_array_get_ptr(db->type_val_to_struct_array, i);
++        char *name = flex_array_get_ptr(db->sym_val_to_name[SYM_TYPES], i);
++
++        flex_array_put(new_attr_map, i, flex_array_get(db->type_attr_map_array, i), GFP_KERNEL);
++        flex_array_put_ptr(new_val_to_struct, i, td, GFP_KERNEL);
++        flex_array_put_ptr(new_val_to_name, i, name, GFP_KERNEL);
++    }
++
++    flex_array_free(db->type_val_to_struct_array);
++    flex_array_free(db->type_attr_map_array);
++    flex_array_free(db->sym_val_to_name[SYM_TYPES]);
++
++    db->type_val_to_struct_array = new_val_to_struct;
++    db->type_attr_map_array = new_attr_map;
++    db->sym_val_to_name[SYM_TYPES] = new_val_to_name;
++
++    ebitmap_init(ksu_type_attr_map(db, value - 1));
++    ebitmap_set_bit(ksu_type_attr_map(db, value - 1), value - 1, 1);
++
++    flex_array_put_ptr(db->type_val_to_struct_array, value - 1, type, GFP_KERNEL);
++    flex_array_put_ptr(db->sym_val_to_name[SYM_TYPES], value - 1, key, GFP_KERNEL);
++#endif
+ 
+     int i;
+     for (i = 0; i < db->p_roles.nprim; ++i) {
+@@ -758,7 +902,7 @@
+ 
+ static void add_typeattribute_raw(struct policydb *db, struct type_datum *type, struct type_datum *attr)
+ {
+-    struct ebitmap *sattr = &db->type_attr_map_array[type->value - 1];
++    struct ebitmap *sattr = ksu_type_attr_map(db, type->value - 1);
+     ebitmap_set_bit(sattr, attr->value - 1, 1);
+ 
+     struct hashtab_node *node;
+@@ -947,6 +1091,12 @@
+ 
+ // ======== sepolicy ========
+ 
++/*
++ * 4.19 has no struct selinux_policy: the policydb sits in selinux_ss and is
++ * edited in place (selinux/rules.c), so the copy-on-write helpers used by 5.7+
++ * have nothing to operate on.
++ */
++#if LINUX_VERSION_CODE >= KERNEL_VERSION(5, 7, 0)
+ void ksu_destroy_sepolicy(struct selinux_policy *pol)
+ {
+     policydb_destroy(&pol->policydb);
+@@ -1032,3 +1182,4 @@
+ 
+     return ERR_PTR(ret);
+ }
++#endif

@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">GhostLock 4.19专版</string>
+    <!-- v3.0：浅色主题（对齐上游 LSPrivilege） -->
+    <color name="bg">#FFF7F8FA</color>
+    <color name="text">#FF111827</color>
+    <color name="accent">#FF2563EB</color>
+    <color name="card">#FFFFFFFF</color>
+    <color name="ic_bg_start">#FF14224A</color>
+    <color name="ic_bg_end">#FF3B2A6B</color>
+    <!-- 无 parent 的自定义主题：不依赖高版本 @android:style，编译与运行时都稳 -->
+    <style name="AppTheme">
+        <item name="android:windowBackground">@color/bg</item>
+        <item name="android:textColor">@color/text</item>
+        <item name="android:windowNoTitle">true</item>
+        <item name="android:windowLightStatusBar">true</item>
+    </style>
+</resources>

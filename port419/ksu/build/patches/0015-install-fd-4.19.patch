@@ -1,0 +1,189 @@
+4.19: no CONFIG_KPROBES or seccomp action cache - carry the ksud fd handshake instead
+--- a/hook/setuid_hook.c
++++ b/hook/setuid_hook.c
+@@ -13,6 +13,7 @@
+ #include <linux/uidgid.h>
+ 
+ #include "policy/allowlist.h"
++#include "policy/app_profile.h"
+ #include "hook/setuid_hook.h"
+ #include "klog.h" // IWYU pragma: keep
+ #include "manager/manager_identity.h"
+@@ -32,6 +33,20 @@
+         ksu_set_task_tracepoint_flag(current);
+         spin_unlock_irq(&current->sighand->siglock);
+ 
++#if LINUX_VERSION_CODE < KERNEL_VERSION(5, 9, 0)
++        /*
++         * Before 5.9 there is no seccomp action cache, so the allow call above
++         * is a no-op and the filter zygote installed still applies to the
++         * manager.  The manager is the uid this kernel hands root to anyway;
++         * drop the filter outright, otherwise the libksud.so it spawns gets
++         * SIGSYS on the reboot(2) it uses to request a driver fd and can never
++         * create the root shell the manager's own UI depends on.
++         * disable_seccomp() takes the siglock itself, hence the unlock above.
++         */
++        if (current->seccomp.mode == SECCOMP_MODE_FILTER)
++            disable_seccomp();
++#endif
++
+         ksu_install_fd();
+         return 0;
+     }
+--- a/hook/syscall_event_bridge.c
++++ b/hook/syscall_event_bridge.c
+@@ -17,6 +17,7 @@
+ #include "runtime/ksud.h"
+ #include "sulog/event.h"
+ #include "hook/syscall_hook.h"
++#include "supercall/supercall.h"
+ #include "hook/syscall_event_bridge.h"
+ #include "feature/adb_root.h"
+ #include "preinit/preinit.h"
+@@ -130,6 +131,23 @@
+     return ksu_hook_execve_common(orig_nr, regs, true);
+ }
+ 
++#ifndef CONFIG_KPROBES
++/*
++ * No CONFIG_KPROBES on this kernel, so supercall.c's kprobe on
++ * __arm64_sys_reboot is the unimplemented stub and never fires.  ksud requests
++ * a driver fd with reboot(KSU_INSTALL_MAGIC1, KSU_INSTALL_MAGIC2, 0, &fd) after
++ * every exec; without this the request is lost (ksud: "driver install syscall
++ * was blocked by seccomp" ends in "could not retrieve kernelsu driver fd") and
++ * the manager cannot create a root shell.  Real reboots fall through.
++ */
++long __nocfi ksu_hook_reboot(int orig_nr, const struct pt_regs *regs)
++{
++    ksu_supercall_install_fd_magic((struct pt_regs *)regs);
++
++    return ksu_syscall_table[orig_nr](regs);
++}
++#endif
++
+ long __nocfi ksu_hook_setresuid(int orig_nr, const struct pt_regs *regs)
+ {
+     uid_t old_uid = current_uid().val;
+--- a/hook/syscall_event_bridge.h
++++ b/hook/syscall_event_bridge.h
+@@ -9,6 +9,10 @@
+ long ksu_hook_execveat(int orig_nr, const struct pt_regs *regs);
+ long ksu_hook_setresuid(int orig_nr, const struct pt_regs *regs);
+ long ksu_hook_clone(int orig_nr, const struct pt_regs *regs);
++// Registered only when CONFIG_KPROBES is unavailable - see supercall.c
++#ifndef CONFIG_KPROBES
++long ksu_hook_reboot(int orig_nr, const struct pt_regs *regs);
++#endif
+ 
+ void ksu_stop_ksud_execve_hook(void);
+ 
+--- a/hook/syscall_hook_manager.c
++++ b/hook/syscall_hook_manager.c
+@@ -141,6 +141,11 @@
+     ksu_register_syscall_hook(__NR_execveat, ksu_hook_execveat);
+     ksu_register_syscall_hook(__NR_newfstatat, ksu_hook_newfstatat);
+     ksu_register_syscall_hook(__NR_faccessat, ksu_hook_faccessat);
++#ifndef CONFIG_KPROBES
++    /* the reboot magic is normally a kprobe in supercall/supercall.c, which is a
++     * stub without CONFIG_KPROBES - carry it through the dispatcher instead */
++    ksu_register_syscall_hook(__NR_reboot, ksu_hook_reboot);
++#endif
+ 
+ #ifdef CONFIG_HAVE_SYSCALL_TRACEPOINTS
+     /* 4.19: __tracepoint_sys_enter is not exported, resolve it by name */
+@@ -178,6 +183,9 @@
+     ksu_unregister_syscall_hook(__NR_execveat);
+     ksu_unregister_syscall_hook(__NR_newfstatat);
+     ksu_unregister_syscall_hook(__NR_faccessat);
++#ifndef CONFIG_KPROBES
++    ksu_unregister_syscall_hook(__NR_reboot);
++#endif
+ 
+     ksu_syscall_hook_exit();
+ 
+--- a/policy/app_profile.c
++++ b/policy/app_profile.c
+@@ -81,7 +81,9 @@
+ static bool has_call_to_spin_lock = false;
+ #endif
+ 
+-static void disable_seccomp(void)
++/* Also called from ksu_handle_setresuid() on kernels that predate the seccomp
++ * action cache - see hook/setuid_hook.c. */
++void disable_seccomp(void)
+ {
+     struct task_struct *fake;
+ 
+--- a/policy/app_profile.h
++++ b/policy/app_profile.h
+@@ -6,6 +6,10 @@
+ 
+ #define TIF_KSU_DISABLE_ESCAPE_WITH_ROOT 63
+ 
++// Drop current's seccomp filter; takes current->sighand->siglock itself, so it
++// must not be called with that lock held.
++void disable_seccomp(void);
++
+ // Escalate current process to root with the appropriate profile
+ int escape_with_root_profile(void);
+ 
+--- a/supercall/supercall.c
++++ b/supercall/supercall.c
+@@ -114,6 +114,44 @@
+     kfree(tw);
+ }
+ 
++/*
++ * The reboot magic below is normally picked up by the kprobe on
++ * __arm64_sys_reboot.  A vendor kernel can ship CONFIG_HAVE_KPROBES without
++ * CONFIG_KPROBES (this one does), in which case register_kprobe() is the
++ * -ENOSYS stub and the magic is dead: ksud then never obtains a driver fd after
++ * an exec, because the fd the manager holds is O_CLOEXEC.  Expose the same
++ * handshake for the syscall dispatcher, which is registered for __NR_reboot by
++ * hook/syscall_hook_manager.c when kprobes are unavailable.
++ *
++ * Returns true if the arguments were the install magic; the fd is written to
++ * the caller's fourth argument from task_work, i.e. before the syscall returns.
++ */
++bool ksu_supercall_install_fd_magic(struct pt_regs *regs)
++{
++    int magic1 = (int)PT_REGS_SYSCALL_PARM1(regs);
++    int magic2 = (int)PT_REGS_PARM2(regs);
++    struct ksu_install_fd_tw *tw;
++
++    if (magic1 != KSU_INSTALL_MAGIC1 || magic2 != KSU_INSTALL_MAGIC2)
++        return false;
++
++    tw = kzalloc(sizeof(*tw), GFP_ATOMIC);
++    if (!tw) {
++        pr_warn("install fd magic: alloc failed\n");
++        return true;
++    }
++
++    tw->outp = (int __user *)PT_REGS_SYSCALL_PARM4(regs);
++    tw->cb.func = ksu_install_fd_tw_func;
++
++    if (task_work_add(current, &tw->cb, TWA_RESUME)) {
++        kfree(tw);
++        pr_warn("install fd magic: add task_work failed\n");
++    }
++
++    return true;
++}
++
+ static int reboot_handler_pre(struct kprobe *p, struct pt_regs *regs)
+ {
+     struct pt_regs *real_regs = PT_REAL_REGS(regs);
+--- a/supercall/supercall.h
++++ b/supercall/supercall.h
+@@ -18,6 +18,10 @@
+     bool allow_su_session;
+ };
+ 
++// Set by ksud's driver-fd handshake: reboot(MAGIC1, MAGIC2, 0, &fd).
++// Used by the syscall dispatcher when CONFIG_KPROBES is unavailable.
++struct pt_regs;
++bool ksu_supercall_install_fd_magic(struct pt_regs *regs);
+ // Install KSU fd to current process
+ int ksu_install_fd(void);
+ // Install a KSU fd that authorizes operations required while starting su.

@@ -1,0 +1,115 @@
+4.19: repair struct selinux_state after the loader's permissive store
+
+gl12 clears `enforcing` with one 8-byte store over struct selinux_state.  The
+remaining bytes land on checkreqprot, initialized and policycap[0..3], and
+policycap[3] is ALWAYSNETWORK: the kernel then runs the per-packet
+SECMARK/peer-label checks, every packet resolves to the `unlabeled` peer sid
+(no NetLabel, no XFRM, no SECMARK rules on this device) and all traffic is
+dropped once enforcing is restored.  selinuxfs reads the capability bits from
+the policy, so the corruption is invisible from userspace
+(always_check_network still reads 0).
+
+Re-derive the runtime copy from the live policydb - the same thing
+security_load_policycaps() does at policy load - at the start of late-load
+init, before anything runs under enforcing.
+
+Ported from mi10sroot patches/0017 (same device, same loader); context
+adapted to this tree's 0002/0003 accessor define.
+--- a/core/init.c
++++ b/core/init.c
+@@ -149,6 +149,17 @@
+     pr_info("initializing symbol resolver\n");
+     ksu_init_symbol_resolver();
+
++    if (ksu_late_loaded) {
++        /*
++         * gl12 disabled SELinux with a single wide store over struct
++         * selinux_state; its collateral bytes turn on the per-packet
++         * SECMARK/peer-label checks (see ksu_selinux_state_repair()).
++         * Put the policy's own values back before anything runs under
++         * enforcing.
++         */
++        ksu_selinux_state_repair();
++    }
++
+     ret = ksu_selinux_inode_init();
+     if (ret) {
+         put_cred(ksu_cred);
+--- a/selinux/selinux.c
++++ b/selinux/selinux.c
+@@ -6,5 +6,7 @@
+ #include "klog.h" // IWYU pragma: keep
+ #include "ksu.h"
++#include "linux/rcupdate.h"
++#include "ss/services.h" // struct selinux_ss: the policydb behind selinux_state
+
+ /* 4.19: selinux_state is not exported; compat/shims419.c resolves the address
+  * through kallsyms.  Use the accessor instead of the symbol itself. */
+@@ -91,6 +93,58 @@
+ #endif
+ }
+
++/*
++ * Late load only: undo the collateral damage of the loader's "disable SELinux"
++ * store.
++ *
++ * gl12 clears `enforcing` by storing one 8-byte value (a kernel text address,
++ * whose low 16 bits are zero) over the start of struct selinux_state.  The
++ * first two bytes do what the exploit wants, but the remaining six land on
++ * checkreqprot, initialized and policycap[0..3] - and policycap[3] is
++ * ALWAYSNETWORK.  With that bit set, selinux_secmark_enabled() and
++ * selinux_peerlbl_enabled() return true, so the kernel starts checking every
++ * packet against the peer label.  This device has no NetLabel, no XFRM and no
++ * SECMARK rules, so that label is SECINITSID_UNLABED and nothing allows
++ * `unlabeled:packet { send }`; as soon as init restores enforcing every
++ * packet is dropped and the phone has no network.
++ *
++ * selinuxfs reads the capability bits from the policy, not from here, so
++ * policy_capabilities/always_check_network keeps printing 0 and the corruption
++ * is invisible from userspace.  Re-deriving the runtime copy from the policydb
++ * is exactly what security_load_policycaps() does at policy load.
++ */
++void ksu_selinux_state_repair(void)
++{
++    struct policydb *db;
++    unsigned int i;
++
++    /*
++     * `selinux_state` is an object-like macro here, so the struct tag cannot
++     * be spelled out; go through the macro object itself.
++     */
++    if (!ksu_selinux_state_get() || !selinux_state.ss) {
++        pr_warn("selinux_state unavailable, cannot repair it\n");
++        return;
++    }
++
++    rcu_read_lock();
++    db = &rcu_dereference(selinux_state.ss)->policydb;
++    for (i = 0; i < ARRAY_SIZE(selinux_state.policycap); i++)
++        selinux_state.policycap[i] = !!ebitmap_get_bit(&db->policycaps, i);
++    selinux_state.android_netlink_route = db->android_netlink_route;
++    selinux_state.android_netlink_getneigh = db->android_netlink_getneigh;
++    rcu_read_unlock();
++
++    selinux_state.checkreqprot = false;
++    selinux_state.initialized = true;
++
++    pr_info("selinux_state repaired: checkreqprot=%u initialized=%u caps=%u%u%u%u%u%u\n",
++            selinux_state.checkreqprot, selinux_state.initialized,
++            selinux_state.policycap[0], selinux_state.policycap[1],
++            selinux_state.policycap[2], selinux_state.policycap[3],
++            selinux_state.policycap[4], selinux_state.policycap[5]);
++}
++
+ #if LINUX_VERSION_CODE < KERNEL_VERSION(6, 14, 0)
+ struct lsm_context {
+     char *context;
+--- a/selinux/selinux.h
++++ b/selinux/selinux.h
+@@ -20,4 +20,6 @@
+
+ bool getenforce();
+
++void ksu_selinux_state_repair(void);
++
+ void cache_sid(void);

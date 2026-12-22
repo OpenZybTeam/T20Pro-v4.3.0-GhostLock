@@ -1,0 +1,11 @@
+# local build dependencies (too large for git)
+mtksrc/
+ndk-cache/
+
+# generated build intermediates
+port419/ksu/build/out/
+port419/build/embed/
+*.o
+*.log
+__pycache__/
+.DS_Store
