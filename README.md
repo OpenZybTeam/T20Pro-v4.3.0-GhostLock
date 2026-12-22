@@ -84,6 +84,10 @@ adb shell su -c id
     └── CVE-2026-43499-popsicle/ 上游 popsicle 移植基础
 ```
 
+> `mtksrc/`、`ndk-cache/` 是本地构建依赖，已写入 `.gitignore` **不在本仓库中**。
+> 文档里出现的 `scripts/...` 路径一律指 `mtksrc/alps419/scripts/...`（内核源码树内），
+> 不是仓库根目录下的 `scripts/`。
+
 已清理：早先散落在根目录的固件/OTA 解包中间文件、重复的 Image.elf、与 4.19
 无关的参考仓库（CyberMeowfia、kasld、oppo/yijia/joinchang 等）、旧的 su 守护
 进程代码与构建中间产物（`ksu/build/out`、alioth 的 ko）等。完整来龙去脉见

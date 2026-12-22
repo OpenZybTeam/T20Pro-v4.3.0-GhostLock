@@ -58,7 +58,7 @@ adb shell 'zcat /proc/config.gz | egrep "CONFIG_(KALLSYMS|SECURITY_SELINUX_DEVEL
 | 物料 | 获取方法 | 用途 |
 |---|---|---|
 | `Image`（解压后的内核） | 从 `boot.img` 解出 kernel | 符号/偏移/字符串/vermagic |
-| `kernel_config.txt` | `zcat /proc/config.gz` 或 `scripts/extract-ikconfig` | 判断 config 分支 |
+| `kernel_config.txt` | `zcat /proc/config.gz` 或内核源码树 `mtksrc/alps419/scripts/extract-ikconfig` | 判断 config 分支 |
 | kallsyms 全量表 | 从 Image 解码（`analysis/kallsyms419.py` 之类脚本） | 74+ 项偏移；zyb 要求 `fne_syms.txt` |
 | 导出符号表 `ksymtab` | PREL32 解析 | 校验 LKM 的 UND 符号是否可解析 |
 | sepolicy | ramdisk 里的 `sepolicy` 或 `/system/etc/selinux` | 看 `selinux_state`、type 值、DEVELOP 分支 |
