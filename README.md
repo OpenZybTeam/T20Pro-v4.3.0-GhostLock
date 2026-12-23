@@ -47,7 +47,7 @@ adb shell su -c id
 
 | 文件 | 大小 | sha256 |
 |---|---|---|
-| [`port419/build/bin/preload.so`](port419/build/bin/preload.so) — 主产物，内嵌 ko+ksud | 9,184,384 B | `17d32da174b844c49029192795bf255595b72be9d4dd9c5eaf2a9e195ca3840c` |
+| [`port419/build/bin/preload.so`](port419/build/bin/preload.so) — 主产物，内嵌 ko+ksud | 9,184,608 B | `bc1a4e9c75ba5e981dc973f3bde868ce08226673f034d25127a4af609e0ce704` |
 | [`port419/ksu/build/kernelsu-thyme.ko`](port419/ksu/build/kernelsu-thyme.ko) — SukiSU-Nova v3.0.0 LKM（已内嵌） | 405,144 B | `97155aa1645e9c65a92ea2982231bc4d8fa56b284939cd3a9845e9467fcbb7cd` |
 | [`port419/ksu/ksud-aarch64-linux-android`](port419/ksu/ksud-aarch64-linux-android) — 官方 ksud（已内嵌） | 8,704,240 B | `61e81ce1d1508e2edbf9bcd2ec7bb5535bd4856f009509194f808631ae2e908f` |
 | [`port419/ksu/SukiSU_Nova_v3.0.0_35000-arm64-v8a-release.apk`](port419/ksu/SukiSU_Nova_v3.0.0_35000-arm64-v8a-release.apk) — 管理器 | 12,016,450 B | `1202adb835a64d8b3df703da7884a2966f8728c131cffb29fb5f48d31d81ac85` |
@@ -55,6 +55,11 @@ adb shell su -c id
 管理器 APK 的 v2 签名证书已离线核对：证书 DER 大小 `0x35c`、sha256
 `947ae944f3de4ed4c21a7e4f7953ecf351bfa2b36239da37a34111ad29993eef`，与
 `kernelsu.ko` 内置的 `EXPECTED_SIZE/EXPECTED_HASH` 完全一致。
+
+**v1.0.1 修复（slide 阶段卡死级联）**：`slide` 的 route 等待从 10s 提到 30s；
+失败子进程一律 `pause()` 不再 `_exit`（避免 `exit_mmap` 走 fake vma → `bad pgd`
+panic）；`SLIDE_MAX_ATTEMPTS` 20→3。run.log 若出现 `slide route timeout`，请
+Ctrl-C 并重启后再试，同一次开机不要重复跑。
 
 ---
 
