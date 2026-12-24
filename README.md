@@ -40,7 +40,7 @@ adb shell su -c id
 
 | 文件 | 说明 | 大小 | sha256 |
 |---|---|---|---|
-| [`port419/build/bin/preload.so`](port419/build/bin/preload.so) | 主产物（exploit + 内嵌 LKM + ksud） | 7,479,760 B | `a1fe32c208c6399dd67b844258fdbf88f1080bf6143f395d047111f2acf6aebd` |
+| [`port419/build/bin/preload.so`](port419/build/bin/preload.so) | 主产物（exploit + 内嵌 LKM + ksud） | 7,479,792 B | `374caf6100619453bd4ff385acccb4026f9024271e7085674711e307598c4757` |
 | [`port419/ksu/build/ksu-next-thyme.ko`](port419/ksu/build/ksu-next-thyme.ko) | KernelSU Next v3.4.2 LKM（4.19.191） | 344,592 B | `371a43003a1a6fe5cc9a38f6cdf3f4913bb929578cfe435b476189bd1c9d1501` |
 | [`port419/ksu/official-ksu-next-v3.4.2/ksud-aarch64-linux-android`](port419/ksu/official-ksu-next-v3.4.2/ksud-aarch64-linux-android) | 官方 ksud v3.4.2（已内嵌） | 7,059,592 B | `2771a2ae989b522b5d70f3288ad5a2f379488962d09c1fe11e13a745eba89362` |
 | [`port419/ksu/official-ksu-next-v3.4.2/KernelSU_Next_v3.4.2_33355-release.apk`](port419/ksu/official-ksu-next-v3.4.2/KernelSU_Next_v3.4.2_33355-release.apk) | 官方管理器 v3.4.2 | 16,682,167 B | `774a5511f7034a4930e881114e202319cbdc34c5aaaa5c7c6b6d2902364e4c58` |

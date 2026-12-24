@@ -6,7 +6,7 @@
 
 | 文件 | 说明 | sha256 |
 |---|---|---|
-| `port419/build/bin/preload.so` | 主程序（内嵌 Next LKM + Next ksud） | `a1fe32c208c6399dd67b844258fdbf88f1080bf6143f395d047111f2acf6aebd` |
+| `port419/build/bin/preload.so` | 主程序（内嵌 Next LKM + Next ksud） | `374caf6100619453bd4ff385acccb4026f9024271e7085674711e307598c4757` |
 | `port419/ksu/build/ksu-next-thyme.ko` | KernelSU Next LKM（4.19 适配） | `371a43003a1a6fe5cc9a38f6cdf3f4913bb929578cfe435b476189bd1c9d1501` |
 | `port419/ksu/official-ksu-next-v3.4.2/KernelSU_Next_v3.4.2_33355-release.apk` | Next 管理器 v3.4.2 | `774a5511f7034a4930e881114e202319cbdc34c5aaaa5c7c6b6d2902364e4c58` |
 | `port419/ksu/official-ksu-next-v3.4.2/ksud-aarch64-linux-android` | Next ksud v3.4.2（已内嵌） | `2771a2ae989b522b5d70f3288ad5a2f379488962d09c1fe11e13a745eba89362` |
@@ -71,3 +71,34 @@ adb shell su -c id
 - 未编译 SUSFS、preinit、KPM、KOWSU 等额外组件；`selinux_hide` 在 4.19 上关闭。
 - `lsm_hook` 依赖的 `security_hook_heads`（data）在 `KALLSYMS_ALL=n` 下解析不到时会失败返回，属可选 hook 降级。
 - 若 `init_module` 报错，请抓 `dmesg | grep -i kernel` 定位未知参数/符号问题。
+
+## 8. 用着用着重启（poisoned slide worker 被 lmkd 杀掉时的 exit_mmap panic）
+
+真机现象：exploit 成功后管理器正常，过一段时间（约 20 分钟后内存压力）设备自己重启。
+kmsg：`true`（slide worker 的 owner 线程）`do_group_exit -> do_exit -> mmput ->
+exit_mmap -> unmap_vmas -> unmap_single_vma -> unmap_page_range+0xf4`，读
+`ffffffc1...` Oops，`Last boot reason: kernel_panic`。
+
+根因：slide 写原语把 `mm->mmap` 改成 payload 里的 fake vma，而 rb_erase 的副写把
+`vma->vm_end`（vma+8）写成 TARGET（= &mm->mmap == mm）。于是该 worker 的
+`mm->mmap = fake vma, vm_end = mm`（巨大），`vm_start` 原为 0x1000。worker 一直
+pause，被 lmkd/system SIGKILL 时走 `exit_mmap`，`unmap_single_vma` 认为
+`[0x1000, mm)` 有效 → `unmap_page_range` 走巨量范围 → 页表项异常 → Oops → panic → 重启。
+
+修复（`util.c put_leak_structs`，只影响 PAGE_PAYLOAD_SLIDE 的 fake vma）：
+
+- `vm_start` 改为 `round_up(mm, PMD_SIZE)`（≥ vm_end=mm）→ `unmap_single_vma`
+  的 `if (start >= vma->vm_end) return;` 直接返回；同时 `free_pgd_range`
+  （arm64 上 floor=ceiling=0）在 `if (addr > end - 1) return;` 返回；
+- `anon_vma_chain`（vma+0x78）自环成空链表 → `unlink_anon_vmas` 不遍历；
+- `vm_ref_count`（vma+0xc4，`CONFIG_SPECULATIVE_PAGE_FAULT=y`）= 2 →
+  `put_vma` 的 `atomic_dec_and_test` 永远不到 0，不会对 payload 页里的 fake vma
+  调 `vm_area_free`；
+- 其余字段沿用：`vm_next=0`、`vm_ops=0`、`vm_file` 指向 f_count 巨大的假 file、
+  `vm_flags=VM_PFNMAP|VM_DONTCOPY`（无 VM_ACCOUNT/VM_LOCKED）、`vm_mm=mm`。
+  `free_pgtables` 的 `unlink_file_vma` 走假 `address_space`（全 0 的
+  `i_mmap_rwsem`、空 `i_mmap` 树）后安全返回。
+
+产物：`port419/build/bin/preload.so` 7,479,792 B，sha256
+`374caf6100619453bd4ff385acccb4026f9024271e7085674711e307598c4757`
+（LKM 仍是 `371a4300…`）。
