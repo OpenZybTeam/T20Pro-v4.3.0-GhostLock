@@ -87,23 +87,7 @@ int ksu_late_load(void) {
     errno = err;
     return 0;
   }
-  pr_success("ksu-load: SukiSU-Nova module loaded (late-load)\n");
-  {
-    int mfd = open("/proc/modules", O_RDONLY | O_CLOEXEC);
-    if (mfd >= 0) {
-      char mbuf[4096];
-      ssize_t mn = read(mfd, mbuf, sizeof(mbuf) - 1);
-      close(mfd);
-      if (mn > 0) {
-        mbuf[mn] = 0;
-        if (strstr(mbuf, "kernelsu ")) {
-          pr_success("ksu-load: /proc/modules lists kernelsu\n");
-        } else {
-          pr_warning("ksu-load: kernelsu not listed in /proc/modules\n");
-        }
-      }
-    }
-  }
+  pr_success("ksu-load: KernelSU Next module loaded (late-load)\n");
 
   if (!mkdir_if_needed("/data/adb", 0700) ||
       !mkdir_if_needed("/data/adb/ksu", 0700) ||

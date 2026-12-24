@@ -92,8 +92,8 @@ void *consumer_thread(void *arg __attribute__((unused))) {
 
     seen = seq;
     int tid = atomic_load(&waiter_tid);
-    if (!wait_thread_sleeping(tid, 2000)) {
-      pr_warning("consumer waiter tid=%d did not sleep seq=%d\n", tid, seq);
+    if (!wait_thread_sendmsg_blocked(tid, 2000)) {
+      pr_warning("consumer waiter tid=%d not blocked in sendmsg seq=%d\n", tid, seq);
       atomic_store(&punch_consume_go, 0);
       atomic_store(&route_done, 1);
       continue;

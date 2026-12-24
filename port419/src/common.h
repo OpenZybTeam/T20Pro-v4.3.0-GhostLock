@@ -211,6 +211,8 @@ uintptr_t prepare_good_kernel_page(int payload_mode);
 int make_blocked_tcp_carrier(void);
 int carrier_sendmsg_block(int fd, const void *name, size_t namelen);
 int wait_thread_sleeping(int tid, int max_polls);
+/* true only when tid is asleep inside sendmsg (fake waiter already copied) */
+int wait_thread_sendmsg_blocked(int tid, int max_polls);
 void fdset_put_word(fd_set *set, int word, uint64_t value);
 uint64_t fdset_get_word(const fd_set *set, int word);
 void do_pselect_fake_lock_route(void);

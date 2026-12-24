@@ -3,7 +3,7 @@
 - `src/`：利用链（slide 泄漏、payload 页、rt_mutex 写原语、cred/SELinux、KernelSU
   加载）。
 - `Makefile`：编译 `build/bin/preload.so`（内嵌 `kernelsu.ko` 与 `ksud`）。
-- `ksu/`：SukiSU-Nova 4.19 LKM 构建（见 `ksu/README.md`）。
+- `ksu/`：KernelSU Next v3.4.2 4.19 LKM 构建（见 `ksu/README.md`）。
 
 ```sh
 # 在仓库根目录

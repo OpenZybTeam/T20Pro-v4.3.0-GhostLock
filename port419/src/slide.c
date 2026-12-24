@@ -221,8 +221,8 @@ void *slide_consumer_thread(void *arg __attribute__((unused))) {
     }
 
     int tid = atomic_load(&slide_waiter_tid);
-    if (!wait_thread_sleeping(tid, 2000)) {
-      pr_warning("slide consumer waiter tid=%d did not sleep\n", tid);
+    if (!wait_thread_sendmsg_blocked(tid, 2000)) {
+      pr_warning("slide consumer waiter tid=%d not blocked in sendmsg\n", tid);
       atomic_store(&slide_consume_stop, 1);
       atomic_store(&slide_consume_go, 0);
       atomic_store(&slide_route_done, 1);

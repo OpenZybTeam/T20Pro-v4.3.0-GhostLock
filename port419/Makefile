@@ -5,8 +5,8 @@ TARGET_HEADER ?= src/target.h
 
 EMBED_KSU := $(EMBEDDIR)/kernelsu.ko
 EMBED_KSUD := $(EMBEDDIR)/ksud
-KSU_KO_SRC := ksu/build/kernelsu-thyme.ko
-KSUD_SRC := ksu/ksud-aarch64-linux-android
+KSU_KO_SRC := ksu/build/ksu-next-thyme.ko
+KSUD_SRC := ksu/official-ksu-next-v3.4.2/ksud-aarch64-linux-android
 PRELOAD := $(OUTDIR)/preload.so
 
 CORE_SRCS := \
